@@ -4,8 +4,6 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
     <title>加工完了報告ツール (スマホ版)</title>
-    <!-- QRコードスキャン用ライブラリ -->
-    <script src="https://cdn.jsdelivr.net/npm/html5-qrcode@2.3.8/html5-qrcode.min.js"></script>
     <style>
         body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; text-align: center; background: #f4f7f9; padding: 10px; margin: 0; color: #333; }
         .card { background: white; padding: 15px; border-radius: 12px; box-shadow: 0 2px 10px rgba(0,0,0,0.1); max-width: 500px; margin: auto; }
@@ -17,23 +15,6 @@
         .btn-green { background: #28a745; color: white; }
         .btn-gray { background: #6c757d; color: white; }
         .btn-main { width: 100%; padding: 16px; font-size: 18px; margin: 10px 0; display: block; box-sizing: border-box; }
-        
-        /* ズーム切替ボタン用スタイル */
-        .btn-zoom { background: #6c757d; color: white; padding: 6px 14px; font-size: 13px; margin: 0 2px; }
-        .btn-zoom.active-zoom { background: #ff9800; color: white; }
-
-        /* カメラ映像のCSSズーム・拡大用スタイル */
-        #reader {
-            overflow: hidden;
-            position: relative;
-            border-radius: 8px;
-            background: #000;
-        }
-        #reader video {
-            transform: scale(var(--zoom-scale, 2.0));
-            transform-origin: center center;
-            transition: transform 0.2s ease-out;
-        }
 
         /* 手入力ボックス */
         .manual-input-box { display: flex; gap: 8px; margin-top: 15px; }
@@ -69,22 +50,9 @@
         <button class="btn-blue btn-main" onclick="startScan()">📷 QRスキャン開始</button>
         
         <div class="manual-input-box">
-            <input type="text" id="manualInput" placeholder="手配Noを手動入力..." onkeypress="handleKeyPress(event)">
+            <input type="text" id="manualInput" placeholder="手配Noを手動入力..." autocapitalize="characters" onkeydown="handleKeyPress(event)">
             <button class="btn-green" onclick="submitManualInput()">確認</button>
         </div>
-    </div>
-
-    <!-- ズーム切替ボタン付きスキャン画面 -->
-    <div id="screenScanner" class="screen">
-        <h3 style="margin: 5px 0 10px 0;">スキャン中...</h3>
-        <div style="background: #e9ecef; padding: 8px; border-radius: 8px; margin-bottom: 10px;">
-            <span style="font-size: 13px; font-weight: bold; margin-right: 5px;">倍率切替:</span>
-            <button id="btnZoom1" class="btn-zoom" onclick="changeZoom(1.0)">1倍</button>
-            <button id="btnZoom2" class="btn-zoom active-zoom" onclick="changeZoom(2.0)">2倍</button>
-            <button id="btnZoom3" class="btn-zoom" onclick="changeZoom(3.0)">3倍</button>
-        </div>
-        <div id="reader" style="width: 100%;"></div>
-        <button class="btn-gray" onclick="resetToMain()" style="margin-top: 15px; width: 100%;">中止</button>
     </div>
 
     <!-- 照会結果 ＆ 完了報告確定画面 -->
@@ -104,10 +72,41 @@
 <script>
     // 正しいGASのURLがセットされています
     const GAS_URL = "https://script.google.com/macros/s/AKfycbzV-XJ1h-emORy2XAtFzhGvXDov7_aunCRBSZFMF53SGDy4k42EguwFfqJNNtWMwJDr/exec";
+    const SHORTCUT_NAME = "加工スキャン";
 
-    let html5QrCode = null;
-    let savedZoomLevel = 2.0;
     let activeTehaiNo = "";
+    let isSubmitting = false;
+
+    function extractScannedTehaiNo() {
+        const urlParams = new URLSearchParams(window.location.search);
+        let scannedNo = urlParams.get('tehaiNo') || urlParams.get('no') || urlParams.get('text') || urlParams.get('data') || urlParams.get('q');
+
+        if (!scannedNo && window.location.search.length > 1) {
+            const rawParam = window.location.search.substring(1).split('&')[0];
+            if (rawParam) {
+                const eqIdx = rawParam.indexOf('=');
+                scannedNo = eqIdx === -1 ? decodeURIComponent(rawParam) : decodeURIComponent(rawParam.substring(eqIdx + 1));
+            }
+        }
+
+        return scannedNo ? String(scannedNo).trim() : "";
+    }
+
+    function init() {
+        const scannedNo = extractScannedTehaiNo();
+        if (scannedNo !== "") {
+            window.history.replaceState({}, document.title, window.location.pathname);
+            checkInstruction(scannedNo);
+            return;
+        }
+        showScreen('screenMain');
+    }
+
+    function startScan() {
+        const currentBaseUrl = window.location.origin + window.location.pathname;
+        const shortcutName = encodeURIComponent(SHORTCUT_NAME);
+        window.location.href = `shortcuts://run-shortcut?name=${shortcutName}&input=text&text=${encodeURIComponent(currentBaseUrl)}`;
+    }
 
     function showLoading(text) {
         document.getElementById('loading-text').innerText = text || "処理中...";
@@ -121,54 +120,6 @@
     function showScreen(id) {
         document.querySelectorAll('.screen').forEach(s => s.classList.remove('active'));
         document.getElementById(id).classList.add('active');
-    }
-
-    // カメラのズーム切替
-    function changeZoom(zoomLevel) {
-        savedZoomLevel = zoomLevel;
-        document.documentElement.style.setProperty('--zoom-scale', zoomLevel);
-        
-        document.querySelectorAll('.btn-zoom').forEach(btn => btn.classList.remove('active-zoom'));
-        if (zoomLevel === 1.0) document.getElementById('btnZoom1').classList.add('active-zoom');
-        if (zoomLevel === 2.0) document.getElementById('btnZoom2').classList.add('active-zoom');
-        if (zoomLevel === 3.0) document.getElementById('btnZoom3').classList.add('active-zoom');
-    }
-
-    // スキャン開始
-    function startScan() {
-        showScreen('screenScanner');
-        changeZoom(savedZoomLevel);
-
-        try {
-            if (!html5QrCode) {
-                html5QrCode = new Html5Qrcode("reader");
-            }
-
-            const successCallback = (txt) => {
-                if (html5QrCode && html5QrCode.isScanning) {
-                    html5QrCode.stop().then(() => {
-                        onScanSuccess(txt);
-                    }).catch(() => { onScanSuccess(txt); });
-                }
-            };
-
-            const config = { fps: 10, qrbox: 250 };
-            const constraints = { facingMode: "environment" };
-
-            html5QrCode.start(constraints, config, successCallback)
-                .catch(err => {
-                    alert("カメラの起動に失敗しました: " + err);
-                    resetToMain();
-                });
-        } catch (err) {
-            alert("カメラの起動に失敗しました: " + err);
-            resetToMain();
-        }
-    }
-
-    function onScanSuccess(no) {
-        const cleanedNo = String(no).trim();
-        checkInstruction(cleanedNo);
     }
 
     function handleKeyPress(e) {
@@ -211,6 +162,9 @@
         const msgBox = document.getElementById('displayMessage');
         const submitBtn = document.getElementById('btnExecuteSubmit');
 
+        isSubmitting = false;
+        submitBtn.disabled = false;
+
         if (res.status === "OK") {
             card.className = "result-card ok";
             dueDateBox.style.display = "block";
@@ -227,12 +181,15 @@
 
     // 完了報告の送信実行
     async function executeCompleteReport() {
-        if (!activeTehaiNo) return;
+        if (!activeTehaiNo || isSubmitting) return;
 
         if (!confirm(`手配No [ ${activeTehaiNo} ] の完了報告を送信しますか？`)) {
             return;
         }
 
+        isSubmitting = true;
+        const submitBtn = document.getElementById('btnExecuteSubmit');
+        submitBtn.disabled = true;
         showLoading("完了報告を送信中...");
 
         try {
@@ -244,25 +201,31 @@
                 alert("✨ 完了報告が正常に送信されました！");
                 resetToMain();
             } else {
+                isSubmitting = false;
+                submitBtn.disabled = false;
                 alert("送信失敗: " + res.message);
             }
         } catch (e) {
+            isSubmitting = false;
+            submitBtn.disabled = false;
             hideLoading();
             alert("通信エラーが発生しました: " + e);
         }
     }
 
-    async function resetToMain() {
-        try {
-            if (html5QrCode && html5QrCode.isScanning) {
-                await html5QrCode.stop();
-            }
-        } catch(e) {}
-
+    function resetToMain() {
         activeTehaiNo = "";
+        isSubmitting = false;
         document.getElementById("manualInput").value = "";
+
+        if (window.location.search) {
+            window.history.replaceState({}, document.title, window.location.pathname);
+        }
+
         showScreen('screenMain');
     }
+
+    window.onload = init;
 </script>
 
 </body>
